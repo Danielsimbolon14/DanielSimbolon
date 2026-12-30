@@ -1,70 +1,167 @@
-// File ini TIDAK PERLU diubah lagi.
-// Setiap folder di dalam assets/ = satu project.
-let projects = [];
-const REPO = 'Danielsimbolon14/DanielSimbolon';
-const CABANG = 'main';
 
-async function bacaTeks(path) {
-  const res = await fetch(path, { cache: 'no-cache' });
-  if (!res.ok) throw new Error('File tidak ditemukan: ' + path);
-  return (await res.text()).replace(/^\uFEFF/, '');
+let projects = [];
+
+const REPO = 'Danielsimbolon14/DanielSimbolon';
+const BRANCH = 'main';
+
+const IMAGE_EXTENSIONS = /\.(jpe?g|png|webp|gif)$/i;
+
+function sortNames(a, b) {
+  return a.localeCompare(b, undefined, { numeric: true });
 }
 
-function bacaInfo(teks) {
-  const info = { foto: [], deskripsi: '' };
-  let diDeskripsi = false;
-  for (const baris of teks.split(/\r?\n/)) {
-    if (diDeskripsi) { info.deskripsi += baris + '\n'; continue; }
-    const m = baris.match(/^\s*(judul|kategori|peran|keyword|foto|deskripsi)\s*:\s*(.*)$/i);
-    if (!m) continue;
-    const kunci = m[1].toLowerCase();
-    const isi = m[2].trim();
-    if (kunci === 'foto') { if (isi) info.foto.push(isi); }
-    else if (kunci === 'deskripsi') { diDeskripsi = true; info.deskripsi = isi ? isi + '\n' : ''; }
-    else info[kunci] = isi;
+function encodePath(path) {
+  return path.split('/').map(encodeURIComponent).join('/');
+}
+
+async function readText(path) {
+  const response = await fetch(path, { cache: 'no-cache' });
+  if (!response.ok) throw new Error('File tidak ditemukan: ' + path);
+  return (await response.text()).replace(/^\uFEFF/, '');
+}
+
+function readProjectInfo(content) {
+  const info = {
+    judul: '',
+    kategori: '',
+    peran: '',
+    keyword: '',
+    foto: [],
+    deskripsi: ''
+  };
+
+  let readingDescription = false;
+
+  for (const line of content.split(/\r?\n/)) {
+    if (readingDescription) {
+      info.deskripsi += line + '\n';
+      continue;
+    }
+
+    const match = line.match(
+      /^\s*(judul|kategori|peran|keyword|foto|deskripsi)\s*:\s*(.*)$/i
+    );
+
+    if (!match) continue;
+
+    const key = match[1].toLowerCase();
+    const value = match[2].trim();
+
+    if (key === 'foto') {
+      if (value) info.foto.push(value);
+    } else if (key === 'deskripsi') {
+      readingDescription = true;
+      info.deskripsi = value ? value + '\n' : '';
+    } else {
+      info[key] = value;
+    }
   }
+
   return info;
 }
 
-const jalur = p => p.split('/').map(encodeURIComponent).join('/');
-const urut = (a, b) => a.localeCompare(b, undefined, { numeric: true });
+function buildGallery(folderPath, fileNames, info) {
+  const available = fileNames.filter(name =>
+    IMAGE_EXTENSIONS.test(name)
+  );
 
-async function loadProjects() {
-  const res = await fetch(`https://api.github.com/repos/${REPO}/git/trees/${CABANG}?recursive=1`);
-  if (!res.ok) throw new Error('Daftar project belum bisa dimuat, coba lagi nanti.');
-  const { tree } = await res.json();
+  const cover = available.find(name =>
+    name.toLowerCase() === '00-cover.jpg'
+  );
 
-  // kelompokkan file menurut folder di dalam assets/
-  const folder = {};
-  for (const item of tree) {
-    const m = item.path.match(/^assets\/([^/]+)\/([^/]+)$/);
-    if (item.type === 'blob' && m) (folder[m[1]] ||= []).push(m[2]);
+  let ordered;
+
+  if (info.foto.length > 0) {
+    ordered = info.foto.filter(name => available.includes(name));
+  } else {
+    ordered = [...available].sort(sortNames);
   }
 
-  const hasil = await Promise.all(Object.keys(folder).sort(urut).map(async nama => {
-    const files = folder[nama].sort(urut);
-    const dasar = `assets/${nama}/`;
-    const media = files.filter(f => /\.(jpe?g|png|webp|gif|mp4|webm|mov)$/i.test(f));
-    if (!media.length) return null;
+  if (cover) {
+    ordered = ordered.filter(name => name !== cover);
+    ordered.unshift(cover);
+  }
 
-    let info = { deskripsi: '' };
-    const txt = files.find(f => /\.txt$/i.test(f));
-    if (txt) {
-      try { info = bacaInfo(await bacaTeks(jalur(dasar + txt))); }
-      catch (e) { console.warn(e.message); }
+  ordered = [...new Set(ordered)];
+
+  return ordered.map(name =>
+    encodePath(`${folderPath}/${name}`)
+  );
+}
+
+async function loadProjects() {
+  const url =
+    `https://api.github.com/repos/${REPO}/git/trees/${BRANCH}?recursive=1`;
+
+  const response = await fetch(url, { cache: 'no-cache' });
+
+  if (!response.ok) {
+    throw new Error('Project GitHub gagal dimuat.');
+  }
+
+  const data = await response.json();
+  const tree = data.tree || [];
+  const folders = {};
+
+  for (const item of tree) {
+    const match = item.path.match(/^assets\/([^/]+)\/([^/]+)$/);
+
+    if (item.type === 'blob' && match) {
+      const folder = match[1];
+      const file = match[2];
+
+      if (!folders[folder]) folders[folder] = [];
+      folders[folder].push(file);
     }
+  }
 
-    const gallery = media.map(f => jalur(dasar + f));
-    return {
-      title: info.judul || nama,
-      category: info.kategori || '',
-      role: info.peran || '',
-      description: info.deskripsi.trim(),
-      tags: (info.keyword || '').split(',').map(t => t.trim()).filter(Boolean),
-      image: gallery.find(f => !/\.(mp4|webm|mov)$/i.test(f)) || '',
-      gallery
-    };
-  }));
+  const names = Object.keys(folders).sort(sortNames);
 
-  return hasil.filter(Boolean).map((p, i) => ({ id: String(i + 1).padStart(2, '0'), ...p }));
+  const results = await Promise.all(
+    names.map(async folder => {
+      const files = folders[folder].sort(sortNames);
+      const base = `assets/${folder}`;
+
+      const infoFile = files.find(file =>
+        file.toLowerCase() === 'info.txt'
+      );
+
+      let info = readProjectInfo('');
+
+      if (infoFile) {
+        try {
+          info = readProjectInfo(
+            await readText(encodePath(`${base}/${infoFile}`))
+          );
+        } catch (error) {
+          console.warn(error);
+        }
+      }
+
+      const gallery = buildGallery(base, files, info);
+
+      if (!gallery.length) return null;
+
+      return {
+        folder,
+        title: info.judul || folder,
+        category: info.kategori || '',
+        role: info.peran || '',
+        description: info.deskripsi.trim(),
+        tags: info.keyword
+          .split(',')
+          .map(tag => tag.trim())
+          .filter(Boolean),
+        image: gallery[0],
+        gallery
+      };
+    })
+  );
+
+  return results
+    .filter(Boolean)
+    .map((project, index) => ({
+      id: String(index + 1).padStart(2, '0'),
+      ...project
+    }));
 }
